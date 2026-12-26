@@ -230,16 +230,26 @@ class YaBooksApp:
         if last_exception:
             console.print(f"[red]Ошибка: {last_exception}[/red]")
 
-    async def _download_batch(self, items: List[dict], content_type: str, plural: str) -> Tuple[int, List[str]]:
+    @staticmethod
+    def _is_unavailable(book: dict) -> bool:
+        return book.get("can_be_read") is False
+
+    async def _download_batch(self, items: List[dict], content_type: str, plural: str) -> Tuple[int, List[str], List[str]]:
         label = CONTENT_TYPE_LABELS.get(content_type, "Книга")
         total = len(items)
         succeeded = 0
         failed = []
+        unavailable = []
 
         console.print(f"\n[cyan]Скачивание {plural} ({total} шт.)...[/cyan]")
         for i, book in enumerate(items, 1):
             book_title = book.get('title', 'Неизвестно')
             console.print(f"[cyan]{label} {pad_number(i, total)}/{total}: {book_title}[/cyan]", end='')
+
+            if self._is_unavailable(book):
+                console.print("   [yellow]— недоступна[/yellow]")
+                unavailable.append(book_title)
+                continue
 
             ok = await self.download_resource(book, content_type)
 
@@ -249,16 +259,24 @@ class YaBooksApp:
                     console.print("   [green]✓[/green]")
             else:
                 failed.append(book_title)
-        return succeeded, failed
+        return succeeded, failed, unavailable
 
     @staticmethod
-    def _print_batch_summary(succeeded: int, total: int, failed: List[str]):
+    def _print_batch_summary(succeeded: int, total: int, failed: List[str], unavailable: List[str]):
+        if not failed and not unavailable:
+            console.print("[bold green]✓ Все книги скачаны[/bold green]")
+            return
+        console.print(f"\n[yellow]Готово: {succeeded}/{total}[/yellow]")
+        if unavailable:
+            console.print(
+                f"[yellow]Недоступны (нет в каталоге или не входят в подписку): {len(unavailable)}[/yellow]"
+            )
+            for title in unavailable:
+                console.print(f"  [yellow]—[/yellow] {title}")
         if failed:
-            console.print(f"\n[yellow]Готово: {succeeded}/{total}. Не удалось скачать:[/yellow]")
+            console.print("[yellow]Не удалось скачать:[/yellow]")
             for title in failed:
                 console.print(f"  [red]✗[/red] {title}")
-        else:
-            console.print("[bold green]✓ Все книги скачаны[/bold green]")
 
     async def process_series(self, series_uuid: str):
         temp_title = ""
@@ -343,8 +361,8 @@ class YaBooksApp:
             return
 
         if selected == "*":
-            succeeded, failed = await self._download_batch(filtered, content_type, plural)
-            self._print_batch_summary(succeeded, len(filtered), failed)
+            succeeded, failed, unavailable = await self._download_batch(filtered, content_type, plural)
+            self._print_batch_summary(succeeded, len(filtered), failed, unavailable)
             return
 
         try:
@@ -353,6 +371,9 @@ class YaBooksApp:
                 selected_book = filtered[index]
                 label = CONTENT_TYPE_LABELS.get(content_type, "Книга")
                 console.print(f"[cyan]{label}: {selected_book.get('title', 'Неизвестно')}[/cyan]", end='')
+                if self._is_unavailable(selected_book):
+                    console.print("   [yellow]— недоступна (нет в каталоге или не входит в подписку)[/yellow]")
+                    return
                 ok = await self.download_resource(selected_book, content_type)
                 if ok and content_type != "audiobook":
                     console.print("   [green]✓[/green]")
@@ -374,10 +395,14 @@ class YaBooksApp:
             try:
                 items = await self.downloader.get_paginated_items(url, item_key)
                 count = len(items)
-                books_count[rtype] = {"count": count, "type_name": name, "items": items}
+                readable = sum(
+                    1 for it in items
+                    if (it.get("book") or it.get("audiobook") or it.get("comicbook") or it).get("can_be_read") is not False
+                )
+                books_count[rtype] = {"count": count, "readable": readable, "type_name": name, "items": items}
             except Exception as e:
                 console.print(f"[dim red]Не удалось получить {name}: {e}[/dim red]")
-                books_count[rtype] = {"count": 0, "type_name": name, "items": []}
+                books_count[rtype] = {"count": 0, "readable": 0, "type_name": name, "items": []}
 
         total = sum(v["count"] for v in books_count.values())
         if total == 0:
@@ -388,7 +413,8 @@ class YaBooksApp:
         choices = []
         display_map = {}
         for i, (rtype, info) in enumerate([(k, v) for k, v in books_count.items() if v["count"] > 0], 1):
-            console.print(f"{i}. {info['type_name']} ({info['count']} шт.)")
+            readable_note = f", доступно: {info['readable']}" if info["readable"] != info["count"] else ""
+            console.print(f"{i}. {info['type_name']} ({info['count']} шт.{readable_note})")
             display_map[str(i)] = (rtype, info["items"])
             choices.append(str(i))
         console.print("0. Выход")
@@ -416,10 +442,11 @@ class YaBooksApp:
                 "title": resource.get("title", "Неизвестно"),
                 "authors": self.downloader.extract_authors(resource),
                 "resource_type": content_type,
+                "can_be_read": resource.get("can_be_read"),
             })
 
-        succeeded, failed = await self._download_batch(books, content_type, plural)
-        self._print_batch_summary(succeeded, len(books), failed)
+        succeeded, failed, unavailable = await self._download_batch(books, content_type, plural)
+        self._print_batch_summary(succeeded, len(books), failed, unavailable)
 
     async def _download_once(self, resource: dict, content_type: str) -> bool:
         if content_type == "book":

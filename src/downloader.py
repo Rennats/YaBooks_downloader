@@ -476,6 +476,7 @@ class YandexBooksDownloader:
                 "authors": self.extract_authors(resource),
                 "resource_type": part.get("resource_type", "book"),
                 "series_position": series_position,
+                "can_be_read": resource.get("can_be_read"),
             })
         
         return books
