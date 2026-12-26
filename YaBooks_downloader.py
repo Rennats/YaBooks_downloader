@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Optional, List, Tuple
 
@@ -382,53 +383,7 @@ class YaBooksApp:
         except ValueError:
             console.print("[red]Неверный выбор[/red]")
 
-    async def process_author(self, author_uuid: str):
-        console.print("[dim]Получение списка всех книг автора...[/dim]")
-        type_config = {
-            "book": ("📚 EPUB", URLS["author_books"].format(uuid=author_uuid), "books"),
-            "audiobook": ("🎧 Аудиокниги", URLS["author_audiobooks"].format(uuid=author_uuid), "audiobooks"),
-            "comicbook": ("🎨 Комиксы", URLS["author_comicbooks"].format(uuid=author_uuid), "comicbooks"),
-        }
-
-        books_count = {}
-        for rtype, (name, url, item_key) in type_config.items():
-            try:
-                items = await self.downloader.get_paginated_items(url, item_key)
-                count = len(items)
-                readable = sum(
-                    1 for it in items
-                    if (it.get("book") or it.get("audiobook") or it.get("comicbook") or it).get("can_be_read") is not False
-                )
-                books_count[rtype] = {"count": count, "readable": readable, "type_name": name, "items": items}
-            except Exception as e:
-                console.print(f"[dim red]Не удалось получить {name}: {e}[/dim red]")
-                books_count[rtype] = {"count": 0, "readable": 0, "type_name": name, "items": []}
-
-        total = sum(v["count"] for v in books_count.values())
-        if total == 0:
-            console.print("[red]Книги автора не найдены[/red]")
-            return
-
-        console.print(f"\n[bold]Найдено книг автора: {total}[/bold]")
-        choices = []
-        display_map = {}
-        for i, (rtype, info) in enumerate([(k, v) for k, v in books_count.items() if v["count"] > 0], 1):
-            readable_note = f", доступно: {info['readable']}" if info["readable"] != info["count"] else ""
-            console.print(f"{i}. {info['type_name']} ({info['count']} шт.{readable_note})")
-            display_map[str(i)] = (rtype, info["items"])
-            choices.append(str(i))
-        console.print("0. Выход")
-        choices.append("0")
-        selected = Prompt.ask("\n[bold]Выберите тип контента[/bold]", choices=choices)
-        if selected == "0":
-            return
-        content_type, items = display_map[selected]
-
-        if content_type == "audiobook" and not await self.ensure_audio_ready():
-            return
-
-        plural = CONTENT_TYPE_PLURAL.get(content_type, "книг")
-
+    def _normalize_author_items(self, items: List[dict], content_type: str) -> List[dict]:
         books = []
         seen_uuids = set()
         for item in items:
@@ -444,6 +399,130 @@ class YaBooksApp:
                 "resource_type": content_type,
                 "can_be_read": resource.get("can_be_read"),
             })
+        return books
+
+    @staticmethod
+    def _text_key(text: str) -> str:
+        return " ".join(text.casefold().split())
+
+    @staticmethod
+    def _count_readable(books: List[dict]) -> int:
+        return sum(1 for b in books if b.get("can_be_read") is not False)
+
+    def _primary_author_key(self, books: List[dict]) -> Optional[str]:
+        counts = Counter(self._text_key(b["authors"][0]) for b in books if b.get("authors") and b["authors"][0].strip())
+        return counts.most_common(1)[0][0] if counts else None
+
+    async def _get_author_series_books(self, author_uuid: str, author_key: str) -> List[dict]:
+        series_items = await self.downloader.get_paginated_items(
+            URLS["author_series"].format(uuid=author_uuid), "series"
+        )
+        found = []
+        for item in series_items:
+            series = item.get("series") or item if isinstance(item, dict) else {}
+            series_uuid = series.get("uuid")
+            if not series_uuid:
+                continue
+            try:
+                parts = await self.downloader.get_series_books(series_uuid)
+            except Exception:
+                continue
+            for book in parts:
+                if not book.get("uuid") or book.get("resource_type") not in CONTENT_TYPE_LABELS:
+                    continue
+                if author_key not in {self._text_key(a) for a in book.get("authors", [])}:
+                    continue
+                found.append({k: book.get(k) for k in ("uuid", "title", "authors", "resource_type", "can_be_read")})
+        return found
+
+    def _merge_author_books(self, listed: List[dict], from_series: List[dict]) -> List[dict]:
+        merged = []
+        seen_uuids = set()
+        for book in listed + from_series:
+            if book["uuid"] in seen_uuids:
+                continue
+            seen_uuids.add(book["uuid"])
+            merged.append(book)
+        readable_titles = {self._text_key(b["title"]) for b in merged if b.get("can_be_read") is not False}
+        return [
+            b for b in merged
+            if b.get("can_be_read") is not False or self._text_key(b["title"]) not in readable_titles
+        ]
+
+    async def _add_author_series_books(self, author_uuid: str, books_count: dict):
+        author_key = self._primary_author_key([b for v in books_count.values() for b in v["books"]])
+        if not author_key:
+            return
+        console.print("[dim]Получение серий автора...[/dim]")
+        try:
+            series_books = await self._get_author_series_books(author_uuid, author_key)
+        except Exception as e:
+            console.print(f"[dim red]Не удалось получить серии автора: {e}[/dim red]")
+            return
+        added = removed = 0
+        for rtype, info in books_count.items():
+            extra = [b for b in series_books if b["resource_type"] == rtype]
+            if not extra:
+                continue
+            before = info["books"]
+            merged = self._merge_author_books(before, extra)
+            added += len({b["uuid"] for b in extra} - {b["uuid"] for b in before})
+            removed += len({b["uuid"] for b in before} - {b["uuid"] for b in merged})
+            info["books"] = merged
+            info["count"] = len(merged)
+            info["readable"] = self._count_readable(merged)
+        if added or removed:
+            console.print(f"[dim]Из серий автора добавлено: {added}; недоступных дублей убрано: {removed}[/dim]")
+
+    async def process_author(self, author_uuid: str):
+        console.print("[dim]Получение списка всех книг автора...[/dim]")
+        type_config = {
+            "book": ("📚 EPUB", URLS["author_books"].format(uuid=author_uuid), "books"),
+            "audiobook": ("🎧 Аудиокниги", URLS["author_audiobooks"].format(uuid=author_uuid), "audiobooks"),
+            "comicbook": ("🎨 Комиксы", URLS["author_comicbooks"].format(uuid=author_uuid), "comicbooks"),
+        }
+
+        books_count = {}
+        for rtype, (name, url, item_key) in type_config.items():
+            try:
+                items = await self.downloader.get_paginated_items(url, item_key)
+                listed = self._normalize_author_items(items, rtype)
+                books_count[rtype] = {
+                    "count": len(listed),
+                    "readable": self._count_readable(listed),
+                    "type_name": name,
+                    "books": listed,
+                }
+            except Exception as e:
+                console.print(f"[dim red]Не удалось получить {name}: {e}[/dim red]")
+                books_count[rtype] = {"count": 0, "readable": 0, "type_name": name, "books": []}
+
+        await self._add_author_series_books(author_uuid, books_count)
+
+        total = sum(v["count"] for v in books_count.values())
+        if total == 0:
+            console.print("[red]Книги автора не найдены[/red]")
+            return
+
+        console.print(f"\n[bold]Найдено книг автора: {total}[/bold]")
+        choices = []
+        display_map = {}
+        for i, (rtype, info) in enumerate([(k, v) for k, v in books_count.items() if v["count"] > 0], 1):
+            readable_note = f", доступно: {info['readable']}" if info["readable"] != info["count"] else ""
+            console.print(f"{i}. {info['type_name']} ({info['count']} шт.{readable_note})")
+            display_map[str(i)] = (rtype, info["books"])
+            choices.append(str(i))
+        console.print("0. Выход")
+        choices.append("0")
+        selected = Prompt.ask("\n[bold]Выберите тип контента[/bold]", choices=choices)
+        if selected == "0":
+            return
+        content_type, books = display_map[selected]
+
+        if content_type == "audiobook" and not await self.ensure_audio_ready():
+            return
+
+        plural = CONTENT_TYPE_PLURAL.get(content_type, "книг")
 
         succeeded, failed, unavailable = await self._download_batch(books, content_type, plural)
         self._print_batch_summary(succeeded, len(books), failed, unavailable)

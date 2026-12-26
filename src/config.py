@@ -43,4 +43,5 @@ URLS = {
     "author_books": f"{BASE_URL}/authors/{{uuid}}/books?role=author&per_page=50",
     "author_audiobooks": f"{BASE_URL}/authors/{{uuid}}/audiobooks?role=author&per_page=50",
     "author_comicbooks": f"{BASE_URL}/authors/{{uuid}}/comicbooks?role=author&per_page=50",
+    "author_series": f"{BASE_URL}/authors/{{uuid}}/series?role=author&per_page=50",
 }
