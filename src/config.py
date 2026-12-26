@@ -3,6 +3,12 @@ from pathlib import Path
 
 BASE_URL = "https://api.bookmate.yandex.net/api/v5"
 
+SITE_URL = "https://books.yandex.ru"
+WEB_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+
 MYBOOKS_DIR = Path("MyBooks")
 
 MAX_CONCURRENT_DOWNLOADS = 3

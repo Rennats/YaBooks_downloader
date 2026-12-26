@@ -16,7 +16,7 @@ from rich.console import Console
 from rich.prompt import Prompt
 from rich.table import Table
 
-from src.config import URLS, HEADERS, TITLE_MAX_LENGTH, MYBOOKS_DIR, DOWNLOAD_RETRY_ATTEMPTS, DOWNLOAD_RETRY_DELAY
+from src.config import URLS, HEADERS, TITLE_MAX_LENGTH, MYBOOKS_DIR, DOWNLOAD_RETRY_ATTEMPTS, DOWNLOAD_RETRY_DELAY, SITE_URL, WEB_USER_AGENT
 from src.auth import get_auth_token
 from src.downloader import YandexBooksDownloader
 from src.books import BooksDownloader
@@ -413,26 +413,78 @@ class YaBooksApp:
         counts = Counter(self._text_key(b["authors"][0]) for b in books if b.get("authors") and b["authors"][0].strip())
         return counts.most_common(1)[0][0] if counts else None
 
-    async def _get_author_series_books(self, author_uuid: str, author_key: str) -> List[dict]:
-        series_items = await self.downloader.get_paginated_items(
-            URLS["author_series"].format(uuid=author_uuid), "series"
-        )
-        found = []
-        for item in series_items:
-            series = item.get("series") or item if isinstance(item, dict) else {}
+    @classmethod
+    def _parse_series_links(cls, html: str) -> List[str]:
+        uuids = []
+        for slug in re.findall(r"/series/([A-Za-z0-9_-]+)", html):
+            series_uuid = cls._extract_uuid_from_slug(slug)
+            if series_uuid not in uuids:
+                uuids.append(series_uuid)
+        return uuids
+
+    async def _fetch_series_uuids_from_site(self, author_slug: str) -> List[str]:
+        url = f"{SITE_URL}/authors/{author_slug}/author/series"
+        async with httpx.AsyncClient(
+            headers={"User-Agent": WEB_USER_AGENT, "Accept-Language": "ru-RU,ru;q=0.9"},
+            timeout=30,
+            follow_redirects=True,
+        ) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+        return self._parse_series_links(response.text)
+
+    async def _fetch_series_uuids_from_api(self, author_uuid: str) -> List[str]:
+        items = await self.downloader.get_paginated_items(URLS["author_series"].format(uuid=author_uuid), "series")
+        uuids = []
+        for item in items:
+            series = (item.get("series") or item) if isinstance(item, dict) else {}
             series_uuid = series.get("uuid")
-            if not series_uuid:
-                continue
+            if series_uuid and series_uuid not in uuids:
+                uuids.append(series_uuid)
+        return uuids
+
+    async def _get_author_series_uuids(self, author_uuid: str, author_slug: str) -> List[str]:
+        sources = (
+            ("сайт", lambda: self._fetch_series_uuids_from_site(author_slug)),
+            ("API", lambda: self._fetch_series_uuids_from_api(author_uuid)),
+        )
+        uuids = []
+        status = []
+        for label, fetch in sources:
+            try:
+                found = await fetch()
+                status.append(f"{label}: {len(found)}")
+            except Exception as e:
+                found = []
+                status.append(f"{label}: ошибка ({type(e).__name__})")
+            for series_uuid in found:
+                if series_uuid not in uuids:
+                    uuids.append(series_uuid)
+        console.print(f"[dim]Серий автора: {len(uuids)} ({', '.join(status)})[/dim]")
+        return uuids
+
+    async def _get_author_series_books(self, author_uuid: str, author_slug: str, author_key: str) -> List[dict]:
+        series_uuids = await self._get_author_series_uuids(author_uuid, author_slug)
+        total = len(series_uuids)
+        found = []
+        for i, series_uuid in enumerate(series_uuids, 1):
             try:
                 parts = await self.downloader.get_series_books(series_uuid)
             except Exception:
+                console.print(f"[dim]  Серия {i}/{total}: не удалось получить состав[/dim]")
                 continue
+            own = []
             for book in parts:
                 if not book.get("uuid") or book.get("resource_type") not in CONTENT_TYPE_LABELS:
                     continue
                 if author_key not in {self._text_key(a) for a in book.get("authors", [])}:
                     continue
-                found.append({k: book.get(k) for k in ("uuid", "title", "authors", "resource_type", "can_be_read")})
+                own.append({k: book.get(k) for k in ("uuid", "title", "authors", "resource_type", "can_be_read")})
+            console.print(
+                f"[dim]  Серия {i}/{total}: книг {len(parts)}, книг автора {len(own)}, "
+                f"доступно {self._count_readable(own)}[/dim]"
+            )
+            found.extend(own)
         return found
 
     def _merge_author_books(self, listed: List[dict], from_series: List[dict]) -> List[dict]:
@@ -449,13 +501,14 @@ class YaBooksApp:
             if b.get("can_be_read") is not False or self._text_key(b["title"]) not in readable_titles
         ]
 
-    async def _add_author_series_books(self, author_uuid: str, books_count: dict):
+    async def _add_author_series_books(self, author_uuid: str, author_slug: str, books_count: dict):
         author_key = self._primary_author_key([b for v in books_count.values() for b in v["books"]])
         if not author_key:
+            console.print("[dim]Имя автора определить не удалось, серии автора пропущены[/dim]")
             return
         console.print("[dim]Получение серий автора...[/dim]")
         try:
-            series_books = await self._get_author_series_books(author_uuid, author_key)
+            series_books = await self._get_author_series_books(author_uuid, author_slug, author_key)
         except Exception as e:
             console.print(f"[dim red]Не удалось получить серии автора: {e}[/dim red]")
             return
@@ -474,7 +527,8 @@ class YaBooksApp:
         if added or removed:
             console.print(f"[dim]Из серий автора добавлено: {added}; недоступных дублей убрано: {removed}[/dim]")
 
-    async def process_author(self, author_uuid: str):
+    async def process_author(self, author_uuid: str, author_slug: Optional[str] = None):
+        author_slug = author_slug or author_uuid
         console.print("[dim]Получение списка всех книг автора...[/dim]")
         type_config = {
             "book": ("📚 EPUB", URLS["author_books"].format(uuid=author_uuid), "books"),
@@ -497,7 +551,7 @@ class YaBooksApp:
                 console.print(f"[dim red]Не удалось получить {name}: {e}[/dim red]")
                 books_count[rtype] = {"count": 0, "readable": 0, "type_name": name, "books": []}
 
-        await self._add_author_series_books(author_uuid, books_count)
+        await self._add_author_series_books(author_uuid, author_slug, books_count)
 
         total = sum(v["count"] for v in books_count.values())
         if total == 0:
@@ -625,7 +679,8 @@ class YaBooksApp:
 
         try:
             if content_type == "authors":
-                await self.process_author(uuid)
+                slug_match = re.search(r"authors/([A-Za-z0-9_-]+)", value)
+                await self.process_author(uuid, slug_match.group(1) if slug_match else uuid)
             elif content_type == "series":
                 await self.process_series(uuid)
             elif content_type in ("book", "audiobook", "comicbook"):
