@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 from urllib.parse import urljoin
@@ -80,11 +81,10 @@ class YandexBooksDownloader:
     def _add_unique_items(self, items: List[dict], all_items: List[dict], seen_uuids: set) -> int:
         added = 0
         for item in items:
-            item_uuid = self._extract_item_uuid(item)
-            if item_uuid:
-                if item_uuid in seen_uuids:
-                    continue
-                seen_uuids.add(item_uuid)
+            item_key = self._extract_item_uuid(item) or json.dumps(item, sort_keys=True, ensure_ascii=False, default=str)
+            if item_key in seen_uuids:
+                continue
+            seen_uuids.add(item_key)
             all_items.append(item)
             added += 1
         return added
