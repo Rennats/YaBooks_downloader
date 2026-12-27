@@ -654,7 +654,7 @@ class YaBooksApp:
             else:
                 console.print("  аудиокнигу   https://books.yandex.ru/audiobooks/UUID [red]- требуется установка FFmpeg для загрузки аудиокниг![/red]")
             console.print("  комикс       https://books.yandex.ru/comicbooks/UUID")
-            console.print("  серию        https://books.yandrех.ru/series/UUID")
+            console.print("  серию        https://books.yandех.ru/series/UUID")
             console.print("  автора       https://books.yandex.ru/authors/UUID")
             console.print("\n[bold]Примеры:[/bold]")
             console.print("  python YaBooks_downloader.py AbCd1234")
