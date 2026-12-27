@@ -13,9 +13,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import httpx
 from rich.console import Console
+from rich.markup import escape
 from rich.prompt import Prompt
 from rich.table import Table
 
+from src import config, settings
 from src.config import URLS, HEADERS, TITLE_MAX_LENGTH, MYBOOKS_DIR, DOWNLOAD_RETRY_ATTEMPTS, DOWNLOAD_RETRY_DELAY, SITE_URL, WEB_USER_AGENT
 from src.auth import get_auth_token
 from src.downloader import YandexBooksDownloader
@@ -428,6 +430,7 @@ class YaBooksApp:
             headers={"User-Agent": WEB_USER_AGENT, "Accept-Language": "ru-RU,ru;q=0.9"},
             timeout=30,
             follow_redirects=True,
+            proxy=config.PROXY,
         ) as client:
             response = await client.get(url)
             response.raise_for_status()
@@ -691,7 +694,22 @@ class YaBooksApp:
             console.print("[yellow]Выход...[/yellow]")
 
 
+def setup_proxy() -> None:
+    """Читает настройки прокси из config.ini и применяет их до авторизации и создания HTTP-клиента."""
+    try:
+        proxy = settings.load_proxy_url()
+        if proxy:
+            settings.check_proxy_support(proxy)
+    except settings.SettingsError as e:
+        console.print(f"[red]Ошибка в настройках ({settings.CONFIG_PATH.name}): {escape(str(e))}[/red]")
+        sys.exit(1)
+    config.set_proxy(proxy)
+    if proxy:
+        console.print(f"[cyan]Прокси: {settings.mask_proxy(proxy)}[/cyan]")
+
+
 async def main():
+    setup_proxy()
     app = YaBooksApp()
     await app.initialize()
     try:

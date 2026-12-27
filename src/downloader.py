@@ -9,6 +9,7 @@ import httpx
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 from rich.console import Console
 
+from src import config
 from src.config import BASE_URL, HEADERS, URLS, MYBOOKS_DIR, MAX_CONCURRENT_DOWNLOADS
 from src.utils import sanitize_filename, format_series_position
 
@@ -31,6 +32,7 @@ class YandexBooksDownloader:
     async def initialize(self, token: str):
         HEADERS["auth-token"] = token
         self.client = httpx.AsyncClient(
+            proxy=config.PROXY,
             headers=HEADERS,
             timeout=httpx.Timeout(120.0),
             follow_redirects=True,

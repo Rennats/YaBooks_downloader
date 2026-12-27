@@ -24,6 +24,16 @@ def instant_sleep(monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", fast_sleep)
 
 
+@pytest.fixture(autouse=True)
+def clean_proxy_state(monkeypatch):
+    """Прокси - глобальное состояние: каждый тест начинает без него и не оставляет следов."""
+    from src import config
+
+    monkeypatch.setattr(config, "PROXY", None)
+    monkeypatch.delenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", raising=False)
+    monkeypatch.delenv("QTWEBENGINE_CHROMIUM_FLAGS", raising=False)
+
+
 @pytest.fixture
 def out(monkeypatch):
     buf = io.StringIO()

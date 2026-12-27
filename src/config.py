@@ -3,6 +3,15 @@ from pathlib import Path
 
 BASE_URL = "https://api.bookmate.yandex.net/api/v5"
 
+PROXY = None
+
+
+def set_proxy(proxy):
+    """Задаёт прокси для всего приложения (None - без прокси). Читать значение нужно как config.PROXY."""
+    global PROXY
+    PROXY = proxy
+
+
 SITE_URL = "https://books.yandex.ru"
 WEB_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

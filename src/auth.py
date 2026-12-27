@@ -1,8 +1,11 @@
 """Авторизация"""
+import os
+import urllib.parse
 from pathlib import Path
 from typing import Optional
 from rich.console import Console
 
+from src import config
 from src.config import HEADERS, BASE_URL
 
 console = Console()
@@ -36,10 +39,27 @@ def get_auth_token() -> str:
     return auth_token
 
 
+def _apply_webview_proxy() -> None:
+    """Передаёт прокси окну авторизации (WebView2 в Windows, QtWebEngine в Linux).
+
+    Переменные читаются при создании окна, поэтому выставлять их нужно до webview.start().
+    """
+    if not config.PROXY:
+        return
+    parts = urllib.parse.urlsplit(config.PROXY)
+    if parts.username:
+        console.print("[yellow]Логин и пароль прокси окну авторизации не передаются[/yellow]")
+    flag = f"--proxy-server={parts.scheme}://{parts.netloc.rpartition('@')[2]}"
+    for var in ("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "QTWEBENGINE_CHROMIUM_FLAGS"):
+        current = os.environ.get(var, "")
+        if flag not in current:
+            os.environ[var] = f"{current} {flag}".strip()
+
+
 def run_auth_webview() -> Optional[str]:
     """Запуск окна авторизации для получения токена"""
     try:
-        import urllib.parse
+        _apply_webview_proxy()
         import webview
 
         def on_loaded(window):

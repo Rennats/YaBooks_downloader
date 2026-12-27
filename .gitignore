@@ -213,4 +213,7 @@ MyBooks/
 # Saved token
 token.txt
 
+# Local settings (proxy address and credentials)
+config.ini
+
 .python-version
